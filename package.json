@@ -10,6 +10,9 @@
     "start": "node src/index.js",
     "dry-run": "node src/index.js --dry-run",
     "test": "node --test",
-    "funnel": "node src/funnel-run.js"
+    "funnel": "node src/funnel-run.js",
+    "bank": "node src/bank-run.js",
+    "bank-dry": "node src/bank-run.js --dry-run",
+    "backlog-to-bank": "node src/bank-import.js"
   }
 }

@@ -1,6 +1,7 @@
 // Entry point: reads settings and secrets, runs the nightly job, reports the result.
 import { appendFile, readFile } from 'node:fs/promises';
 import { createApifyClient } from './apify.js';
+import { createBank } from './bank.js';
 import { createGhlClient } from './ghl.js';
 import { runPipeline } from './pipeline.js';
 import { createSheetsClient } from './sheets.js';
@@ -52,6 +53,8 @@ function report(summary) {
     const left = Math.max(0, b.total - b.offset);
     lines.push(`Paid backlog: ${summary.backlogContacts ?? 0} new contacts tonight, ${left} of ${b.total} leads left${left ? '' : ' (finished: scraping new counties)'}`);
   }
+  const k = summary.bank;
+  if (k) lines.push(`Lead Bank: ${summary.bankContacts ?? 0} new contacts tonight, ${Math.max(0, k.size - k.offset)} of ${k.size} leads left`);
   const u = summary.apifyUsage;
   if (u) lines.push(`Apify this month: $${u.usedUsd.toFixed(2)} of $${u.limitUsd.toFixed(2)} limit used, resets ${String(u.resetsAt ?? '?').slice(0, 10)}`);
   for (const [reason, n] of Object.entries(summary.skipped ?? {})) lines.push(`Skipped (${reason}): ${n}`);
@@ -73,16 +76,21 @@ async function main() {
   const opp = config.ghl.opportunity;
   if (opp && Boolean(opp.pipelineId) !== Boolean(opp.stageId)) throw new Error('config.json ghl.opportunity needs both pipelineId and stageId');
   need(['SHEET_ID', process.env.GOOGLE_SERVICE_ACCOUNT_FILE ? 'GOOGLE_SERVICE_ACCOUNT_FILE' : 'GOOGLE_SERVICE_ACCOUNT_JSON']);
-  if (!dryRun) need(['APIFY_TOKEN', 'GHL_TOKEN', 'GHL_LOCATION_ID']);
+  // Apify is only needed to scrape new counties here or to read the old paid backlog dataset.
+  const needsApify = config.scrapeNew !== false || Boolean(config.backlog?.datasetId);
+  if (!dryRun) need([...(needsApify ? ['APIFY_TOKEN'] : []), 'GHL_TOKEN', 'GHL_LOCATION_ID']);
 
   const sheetId = process.env.SHEET_ID.match(/\/d\/([\w-]+)/)?.[1] ?? process.env.SHEET_ID.trim();
   const sheets = createSheetsClient({ serviceAccount: await loadServiceAccount(), spreadsheetId: sheetId });
-  const apify = createApifyClient({
-    token: process.env.APIFY_TOKEN,
-    actor: config.apify.actor,
-    maxWaitMinutes: config.apify.maxWaitMinutes,
-    minUsdLeft: config.apify.stopBelowUsd ?? null,
-  });
+  const apify = needsApify
+    ? createApifyClient({
+        token: process.env.APIFY_TOKEN,
+        actor: config.apify.actor,
+        maxWaitMinutes: config.apify.maxWaitMinutes,
+        minUsdLeft: config.apify.stopBelowUsd ?? null,
+      })
+    : null;
+  const bank = config.bank ? createBank({ sheets, tab: config.bank.tab, stateTab: config.bank.stateTab }) : null;
   const ghl = createGhlClient({
     token: process.env.GHL_TOKEN,
     locationId: process.env.GHL_LOCATION_ID,
@@ -92,7 +100,7 @@ async function main() {
   let summary;
   let exitCode = 0;
   try {
-    summary = await runPipeline({ config, sheets, apify, ghl, options: { dryRun, limit, maxLocations } });
+    summary = await runPipeline({ config, sheets, apify, ghl, bank, options: { dryRun, limit, maxLocations } });
   } catch (err) {
     summary = err.summary ?? { status: `error: ${err.message}` };
     console.error(`::error::${err.message}`);
@@ -103,6 +111,10 @@ async function main() {
   console.log(`\n${text}`);
   if (process.env.GITHUB_STEP_SUMMARY) {
     await appendFile(process.env.GITHUB_STEP_SUMMARY, `## Nightly lead import\n\n\`\`\`\n${text}\n\`\`\`\n`);
+  }
+  if (summary.status === 'lead bank empty') {
+    console.error('::error::The Lead Bank is empty and scrapeNew is off. Run "Fill Lead Bank" to add more leads.');
+    exitCode = exitCode || 2;
   }
   if (summary.status === 'ran out of locations' && config.alertWhenOutOfLocations) {
     // A failed run makes GitHub email you, which is the reminder to add more locations.

@@ -68,6 +68,15 @@
     "stateStoreId": "ce9xgr6dAEAwRvSiz",
     "note": "Auto import (paid backlog)"
   },
+  "bank": {
+    "tab": "Lead Bank",
+    "stateTab": "Bank State",
+    "note": "Auto import (lead bank)"
+  },
+  "places": {
+    "maxPaidRequestsPerRun": 400,
+    "maxDepth": 5
+  },
   "ghl": {
     "opportunity": {
       "pipeline": "SMS Pipeline",
