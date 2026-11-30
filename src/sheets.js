@@ -77,6 +77,13 @@ export function createSheetsClient({ serviceAccount, spreadsheetId }) {
       return data?.values ?? [];
     },
 
+    /** Rows fromRow..toRow (1-based, inclusive) of columns fromCol..toCol (0-based). Short rows are fine. */
+    async readRows(tab, fromRow, toRow, { fromCol = 0, toCol = 0, unformatted = false } = {}) {
+      const range = `${quoteTab(tab)}!${colLetter(fromCol)}${fromRow}:${colLetter(toCol)}${toRow}`;
+      const data = await call(valuesPath(range) + (unformatted ? '?valueRenderOption=UNFORMATTED_VALUE' : ''));
+      return data?.values ?? [];
+    },
+
     /** cells: [{ row (1-based), col (0-based), value }]. Typed as if entered by hand. */
     async writeCells(tab, cells) {
       if (!cells.length) return;

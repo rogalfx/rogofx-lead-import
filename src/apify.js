@@ -24,6 +24,13 @@ const isLimitRefusal = (err) =>
   (err.status === 402 || err.status === 403) &&
   /platform-feature-disabled|monthly usage limit/i.test(JSON.stringify(err.data ?? ''));
 
+/** What a finished run cost: the larger of the platform total and the pay-per-event charges (Apify reports both). */
+export function runCostUsd(run) {
+  const events = Object.values(run?.eventUsage ?? {}).reduce((sum, e) => sum + (Number(e?.eventTotalUsd) || 0), 0);
+  const total = Math.max(Number(run?.usageTotalUsd) || 0, events);
+  return total > 0 ? total : null;
+}
+
 export function createApifyClient({
   token,
   actor,
@@ -35,7 +42,14 @@ export function createApifyClient({
 }) {
   const headers = { Authorization: `Bearer ${token}` };
   const actorPath = encodeURIComponent(actor.replace('/', '~'));
-  const runQuery = runTimeoutSecs ? `?timeout=${runTimeoutSecs}` : '';
+  const runQueryFor = (maxChargeUsd) => {
+    const q = new URLSearchParams();
+    if (runTimeoutSecs) q.set('timeout', String(runTimeoutSecs));
+    // Pay-per-event actors stop at this many dollars, so one huge county can't eat the whole month's limit.
+    if (maxChargeUsd) q.set('maxTotalChargeUsd', Number(maxChargeUsd).toFixed(2));
+    const text = q.toString();
+    return text ? `?${text}` : '';
+  };
 
   /** This month's spend against the limit, or null if Apify won't say. */
   async function usage() {
@@ -64,8 +78,8 @@ export function createApifyClient({
   return {
     usage,
 
-    /** Runs the actor and waits. Returns { status, runId, datasetId }. */
-    async run(input) {
+    /** Runs the actor and waits. Returns { status, runId, datasetId }. maxChargeUsd caps this one run's cost. */
+    async run(input, { maxChargeUsd = null } = {}) {
       // Don't start a scrape that the monthly limit would cut off halfway (and still bill).
       if (minUsdLeft != null) {
         const u = await usage();
@@ -76,7 +90,7 @@ export function createApifyClient({
       for (;;) {
         try {
           started = await limitAware(() =>
-            request(`${API}/acts/${actorPath}/runs${runQuery}`, {
+            request(`${API}/acts/${actorPath}/runs${runQueryFor(maxChargeUsd)}`, {
               method: 'POST',
               headers,
               body: input,
@@ -102,7 +116,8 @@ export function createApifyClient({
         const polled = await request(`${API}/actor-runs/${run.id}?waitForFinish=60`, { headers, label: 'Apify check run' });
         run = polled.data;
       }
-      return { status: run.status, runId: run.id, datasetId: run.defaultDatasetId };
+      const costUsd = runCostUsd(run);
+      return { status: run.status, runId: run.id, datasetId: run.defaultDatasetId, ...(costUsd != null ? { costUsd } : {}) };
     },
 
     /** Number of items in a dataset. */

@@ -32,6 +32,16 @@ Make's old scrapes (October to 12 November) are saved in Apify as the dataset `r
 - The Coverage Log isn't changed for backlog leads, because their counties are already marked Run.
 - To skip the backlog, delete the `backlog` block from `config.json`.
 
+### The Lead Bank (scraping and texting are separate)
+
+The **Lead Bank** tab in the sheet holds scraped businesses that are waiting to be texted. Scrapers fill it. The nightly import takes its daily share from it. Because the leads sit in your own sheet, they stay yours if you cancel a scraping subscription.
+
+- **Fill it** with **Actions → Fill Lead Bank → Run workflow** (or `npm run bank`). It scrapes Coverage Log rows marked `Not run`, puts the usable businesses in the bank, and marks each row `Run` with a note. **It never talks to GHL and never sends a text.**
+- **Same checks as the nightly import:** places with no phone, closed places, Do Not Contact, anyone already in Master Leads, categories marked No and mowing crews are left out before they reach the bank. The nightly import checks again (including GHL) when it takes a lead out.
+- **The nightly import** uses the paid backlog first, then the bank, then (unless `scrapeNew` is `false`) scrapes new counties as before. Its place in the bank is saved in the **Bank State** tab, cell B2. **Don't sort or delete rows in the Lead Bank tab**, and don't edit B2: the place is a row number, so sorting would skip or repeat leads.
+- **Texts per day:** the import takes up to `dailyLimit` leads a night. GHL's drip still decides how many first texts go out each day, so leads simply wait in the New Prospect stage.
+- `scrapeNew: false` in `config.json` turns off scraping inside the nightly import. Use it once the bank is the only source.
+
 ### Installers only (no mowing crews)
 
 RogoFX sells to hardscapers and landscape designers whose installs run $5k and up. A crew that mows lawns can't use those leads, so the job skips:
@@ -122,11 +132,36 @@ The numbers are only as good as the stages. Nothing showed or signed is counted 
 | `dailyLimit` | 1000 | The most new contacts per day |
 | `apify.parallelRuns` | 3 | How many counties are scraped at once |
 | `backlog` | Make's paid scrapes | The Apify dataset worked through before any new scraping (see "Leads already paid for come first") |
+| `bank` | Lead Bank tab | Where scraped leads wait. Remove the block to run without a bank |
+| `places` | 400 paid requests a run | Caps for the Google Places scraper (`maxPaidRequestsPerRun`, `maxDepth`) |
+| `scrapeNew` | on (not set) | Set to `false` to stop the nightly import scraping new counties; it then uses only the backlog and the bank |
 | `apify.stopBelowUsd` | 3 | Don't start another scrape when less than this many dollars of the Apify monthly limit is left, so a county isn't cut off halfway and still billed |
 | `masterLeads.status` | Texted | The Status written on new Master Leads rows. The Dashboard counts these under "Texted". |
 | `installersOnly` | on | Skips mowing and lawn-care crews by category or name (see "Installers only") |
 | `funnel` | SMS + Sales pipelines | Tags and stage names the Funnel tab counts |
 | `skipClosedPlaces` | true | Skips businesses Google lists as closed. This is checked here, after the scrape: Apify's own "skip closed places" filter is billed on every place, so it isn't used |
+
+## Google Places API (built, switched off)
+
+`node src/bank-run.js --source places` fills the bank from Google's **Places API (New)**. It is built and tested, but **it is off and should stay off unless you decide otherwise**, because it conflicts with Google's terms.
+
+**What the terms say (read 30 Nov 2026).** Google Maps Platform Terms of Service, section 3.2.3(a), bans copying and saving business names, addresses and reviews, and bulk-downloading places information. The Places API's own terms only allow caching the place ID (latitude and longitude for 30 days). A lead list in a sheet and in GHL stores exactly the names, addresses and phone numbers those terms rule out, so there is no compliant way to use this API for this job. The job refuses `--source places` unless the setting `ALLOW_PLACES_STORAGE` is `true` (a repository variable on GitHub). Apify's Google Maps actor scrapes Google Maps pages directly, which Google's terms do not allow either; that is the risk of today's setup, not something new.
+
+**Why it was attractive anyway.** One Text Search request returns up to 20 places and costs the same however many places come back. The tier with phone numbers and websites is $35 per 1,000 requests with the first 1,000 a month free, and the search that returns only place IDs is free. So the job explores an area with free ID-only searches (splitting it into quarters whenever one search hits Google's 60-result cap) and pays for one request per 20 places. At best that is about $1.75 per 1,000 places, against Apify's $3–4. These figures are from the price list; nothing has been run with a real key.
+
+If you ever do turn it on: use a **separate Google Cloud project** with billing, enable Places API (New), restrict the key to it, set a daily quota cap and a budget alert, and add the key as the repository secret `GOOGLE_PLACES_API_KEY`. `places.maxPaidRequestsPerRun` in `config.json` (400, about $14 at list price) is a second cap. Compare one county with what Apify found before relying on it: businesses that travel to customers may not appear with a map position.
+
+**Sources that do allow storing the data** would be a licensed lead-data provider or an open dataset such as Overture Maps (free, open licence). Neither is wired in. A quick look at Overture found far fewer landscapers in North Carolina than Google has, so it would need its own test.
+
+## Using up the Apify plan first, then switching
+
+Apify has a monthly limit and the job can burn down what is left without passing it:
+
+1. **Dry run:** Actions → Fill Lead Bank, source `apify`, leave **Dry run** ticked. It prints this month's Apify spend, the limit, the reset date and the next rows.
+2. **Run:** untick Dry run. It keeps `reserve_usd` (default $10) unspent, caps every single scrape with Apify's `maxTotalChargeUsd` so one big county cannot jump past the limit, re-reads the usage before every wave of 3 scrapes, and also adds up what its own runs cost in case Apify's number is late. `spend_usd` limits one run further.
+3. A scrape that was cut off by its cost cap is marked `Partial`, not `Run`. A scrape whose results could not be read is left `Not run` and the run report names the Apify dataset that holds the paid results.
+4. **Leads already in `rogofx-paid-backlog`:** run **copy-backlog** once (Fill Lead Bank, task `copy-backlog`). It copies the unused ones into the bank and marks the backlog finished, so the importer never needs Apify to read it.
+5. **After the plan is used up:** set `scrapeNew` to `false` so the nightly import works only from the backlog and the bank, and decide where new leads come from (see "Google Places API (built, switched off)"). Don't cancel or downgrade Apify until the unused backlog is copied.
 
 ## Running it on your own computer (optional)
 
@@ -145,3 +180,5 @@ npm test
 - **GitHub Actions:** free for a public repository. A private repository may run a few dollars over its free minutes (see the GitHub step above).
 - **Apify:** billed per place scraped, about $3–4 per 1,000 places depending on your Apify plan, plus a few cents a run. Many places are skipped (no phone, already contacted), so 1,000 new contacts can take 2,000–3,000 places: roughly $6–12 a night, or $150–300 over a month of Monday-to-Saturday runs. An $80 monthly limit covers about a week to ten days. With no place limit, big counties return more places and cost more, but every place is used: whatever isn't processed tonight is saved for tomorrow.
 - **GHL:** no extra cost.
+- **Google Places:** off, see above. The price list suggests $2–5 per 1,000 places, never measured.
+- **Scraping ahead:** only scrape what you can text. GHL sends first texts to about 300 new contacts a day, so a bank bigger than a few weeks' worth just sits there.

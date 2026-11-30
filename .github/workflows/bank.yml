@@ -1,0 +1,87 @@
+name: Fill Lead Bank
+
+# Scrapes Coverage Log rows into the Lead Bank tab. Never talks to GoHighLevel and never sends a text.
+# Manual only: nothing here runs on a schedule, so it cannot spend money unless someone starts it.
+on:
+  workflow_dispatch:
+    inputs:
+      task:
+        description: "fill = scrape Coverage Log rows into the bank. copy-backlog = one-time copy of the unused paid backlog leads into the bank."
+        type: choice
+        options:
+          - fill
+          - copy-backlog
+        default: fill
+      source:
+        description: "Where the leads come from (fill only): apify = what is left of the Apify plan. places = Google Places API, refused unless the repository variable ALLOW_PLACES_STORAGE is true (Google's terms, see README)"
+        type: choice
+        options:
+          - apify
+          - places
+        default: apify
+      dry_run:
+        description: "Dry run: only read the sheet (and Apify usage) and show what would happen. Spends nothing."
+        type: boolean
+        default: true
+      max_locations:
+        description: "Max Coverage Log rows this run (blank = no limit)"
+        type: string
+        default: ""
+      supply_target:
+        description: "Stop once the bank holds this many unsent leads (blank = no target)"
+        type: string
+        default: ""
+      reserve_usd:
+        description: "Apify only: dollars of this month's limit to leave unspent"
+        type: string
+        default: "10"
+      spend_usd:
+        description: "Apify only: most dollars this run may spend (blank = down to the reserve)"
+        type: string
+        default: ""
+      max_paid_requests:
+        description: "Places only: most paid Google requests this run (blank = config.json, 400)"
+        type: string
+        default: ""
+
+# Never run at the same time as the nightly import or another fill.
+concurrency:
+  group: nightly-lead-import
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  bank:
+    runs-on: ubuntu-latest
+    timeout-minutes: 350
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 22
+      - name: Fill the Lead Bank
+        if: inputs.task == 'fill'
+        run: node src/bank-run.js
+        env:
+          SOURCE: ${{ inputs.source }}
+          DRY_RUN: ${{ inputs.dry_run }}
+          MAX_LOCATIONS: ${{ inputs.max_locations }}
+          SUPPLY_TARGET: ${{ inputs.supply_target }}
+          RESERVE_USD: ${{ inputs.reserve_usd }}
+          SPEND_USD: ${{ inputs.spend_usd }}
+          MAX_PAID_REQUESTS: ${{ inputs.max_paid_requests }}
+          SHEET_ID: ${{ secrets.SHEET_ID }}
+          GOOGLE_SERVICE_ACCOUNT_JSON: ${{ secrets.GOOGLE_SERVICE_ACCOUNT_JSON }}
+          APIFY_TOKEN: ${{ secrets.APIFY_TOKEN }}
+          GOOGLE_PLACES_API_KEY: ${{ secrets.GOOGLE_PLACES_API_KEY }}
+          ALLOW_PLACES_STORAGE: ${{ vars.ALLOW_PLACES_STORAGE }}
+      - name: Copy the paid backlog into the Lead Bank
+        if: inputs.task == 'copy-backlog'
+        run: node src/bank-import.js
+        env:
+          DRY_RUN: ${{ inputs.dry_run }}
+          SHEET_ID: ${{ secrets.SHEET_ID }}
+          GOOGLE_SERVICE_ACCOUNT_JSON: ${{ secrets.GOOGLE_SERVICE_ACCOUNT_JSON }}
+          APIFY_TOKEN: ${{ secrets.APIFY_TOKEN }}

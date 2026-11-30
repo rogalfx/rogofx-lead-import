@@ -43,7 +43,7 @@ const MASTER_FIELDS = {
   notes: ({ cfg, loc }) => asText(loc.note ?? cfg.masterLeads.note),
 };
 
-function findColumns(header, wanted, tab, required) {
+export function findColumns(header, wanted, tab, required) {
   const lower = header.map((h) => String(h).trim().toLowerCase());
   const cols = {};
   const missing = [];
@@ -57,8 +57,10 @@ function findColumns(header, wanted, tab, required) {
   return cols;
 }
 
-export async function runPipeline({ config: cfg, sheets, apify, ghl, options = {}, now = () => new Date(), log = console.log }) {
+export async function runPipeline({ config: cfg, sheets, apify, ghl, bank = null, options = {}, now = () => new Date(), log = console.log }) {
   const dryRun = Boolean(options.dryRun);
+  // scrapeNew:false = the Lead Bank and the old paid backlog are the only sources; nothing is scraped here.
+  const scrapeNew = cfg.scrapeNew !== false;
   const today = localDate(now(), cfg.timezone);
   const cov = cfg.coverageLog;
   const summary = {
@@ -147,7 +149,7 @@ export async function runPipeline({ config: cfg, sheets, apify, ghl, options = {
     }
     pending.push(loc);
   });
-  const queue = options.maxLocations ? pending.slice(0, options.maxLocations) : pending;
+  const queue = !scrapeNew ? [] : options.maxLocations ? pending.slice(0, options.maxLocations) : pending;
   summary.pendingLocations = pending.length;
   log(`${pending.length} location(s) waiting in "${cov.tab}".`);
 
@@ -163,7 +165,7 @@ export async function runPipeline({ config: cfg, sheets, apify, ghl, options = {
 
   // Apify's monthly spending limit: say so plainly up front instead of failing on the first scrape.
   // It only blocks new scrapes; leads already paid for (the backlog) are still worked through.
-  const usage = apify.usage ? await apify.usage() : null;
+  const usage = scrapeNew && apify?.usage ? await apify.usage() : null;
   let apifyLow = false;
   if (usage) {
     summary.apifyUsage = usage;
@@ -183,9 +185,26 @@ export async function runPipeline({ config: cfg, sheets, apify, ghl, options = {
   }
   const backlogLeft = () => (backlog ? Math.max(0, backlog.total - backlog.offset) : 0);
 
+  // The Lead Bank: scraped, de-duplicated leads waiting in the sheet. Drawn from after the paid backlog.
+  let bankState = null;
+  if (bank) {
+    try {
+      if (!dryRun) await bank.ensure();
+      bankState = { size: await bank.size(), offset: await bank.getOffset() };
+      summary.bank = bankState;
+      log(`Lead Bank: ${bankState.offset} of ${bankState.size} used, ${Math.max(0, bankState.size - bankState.offset)} left`);
+    } catch (err) {
+      if (!dryRun) throw err;
+      summary.notes.push(`Lead Bank tab not readable yet (${err.message.slice(0, 80)})`);
+    }
+  }
+  const bankLeft = () => (bankState ? Math.max(0, bankState.size - bankState.offset) : 0);
+
   if (dryRun) {
     summary.status = 'dry run';
     if (backlogLeft() > 0) summary.notes.push(`${backlogLeft()} paid backlog leads are worked through before any new scraping`);
+    if (bankState) summary.notes.push(`${bankLeft()} leads in the Lead Bank, up to ${Math.max(0, remaining)} used tonight`);
+    if (!scrapeNew) summary.notes.push('scrapeNew is off: nothing is scraped, only the backlog and the Lead Bank are used');
     if (apifyLow) summary.notes.push(new ApifyLimitError(usage).message);
     summary.preview = queue.slice(0, 5).map((loc) => ({
       row: loc.rowNumber,
@@ -355,6 +374,33 @@ export async function runPipeline({ config: cfg, sheets, apify, ghl, options = {
       if (backlogLeft() === 0) summary.notes.push('Paid backlog finished: new counties are scraped from here on');
     }
 
+    // 4a2. Then the Lead Bank (scrapes saved by bank-run.js), in the order they were added.
+    if (bankState && remaining > 0 && bankLeft() > 0) {
+      const before = summary.newContacts;
+      const loc = (item) => ({ state: item.sourceState, county: item.sourceCounty, keyword: item.sourceKeyword, note: cfg.bank?.note ?? 'Auto import (lead bank)' });
+      try {
+        while (remaining > 0 && bankLeft() > 0) {
+          const page = await bank.getPage(bankState.offset, Math.min(BACKLOG_PAGE, bankLeft()));
+          if (!page.length) {
+            bankState.size = bankState.offset; // the tab is shorter than it said: treat it as finished
+            break;
+          }
+          for (const item of page) {
+            if (remaining <= 0) break;
+            await tryContact(item, loc(item));
+            bankState.offset++;
+          }
+          await flushMaster();
+          await bank.setOffset(bankState.offset);
+        }
+      } finally {
+        await flushMaster().catch(() => {});
+        await bank.setOffset(bankState.offset).catch((err) => summary.notes.push(`could not save Lead Bank progress (${err.message})`));
+      }
+      summary.bankContacts = summary.newContacts - before;
+      log(`Lead Bank: ${summary.bankContacts} new contacts, ${bankLeft()} leads left`);
+    }
+
     // 4b. Then new scrapes from the Coverage Log, with whatever is left of today's budget.
     if (remaining > 0 && queue.length && apifyLow) throw new ApifyLimitError(usage);
     if (remaining > 0) startMore();
@@ -421,6 +467,7 @@ export async function runPipeline({ config: cfg, sheets, apify, ghl, options = {
     throw fatal;
   }
   if (remaining <= 0) summary.status = 'daily limit reached';
+  else if (!scrapeNew) summary.status = 'lead bank empty';
   else if (summary.stoppedOnFailures) summary.status = 'stopped: Apify failed twice in a row';
   else if (reachedEnd && queue.length === pending.length) summary.status = 'ran out of locations';
   else summary.status = 'done';
