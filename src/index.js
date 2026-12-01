@@ -1,6 +1,7 @@
 // Entry point: reads settings and secrets, runs the nightly job, reports the result.
 import { appendFile, readFile } from 'node:fs/promises';
 import { createApifyClient } from './apify.js';
+import { bankOnlyConfig } from './bank-only.js';
 import { createBank } from './bank.js';
 import { createGhlClient } from './ghl.js';
 import { runPipeline } from './pipeline.js';
@@ -18,6 +19,8 @@ try {
 } catch {}
 
 const dryRun = args.includes('--dry-run') || process.env.DRY_RUN === 'true';
+// Bank to GHL: only the Lead Bank, no scraping, exactly --limit new contacts (see src/bank-only.js).
+const bankOnly = args.includes('--bank-only') || process.env.BANK_ONLY === 'true';
 const limit = toNumber(option('--limit') ?? process.env.LIMIT);
 const maxLocations = toNumber(option('--max-locations') ?? process.env.MAX_LOCATIONS);
 
@@ -69,7 +72,8 @@ function report(summary) {
 }
 
 async function main() {
-  const config = JSON.parse(await readFile(new URL('../config.json', import.meta.url), 'utf8'));
+  const fileConfig = JSON.parse(await readFile(new URL('../config.json', import.meta.url), 'utf8'));
+  const config = bankOnly ? bankOnlyConfig(fileConfig, limit) : fileConfig;
   const unfilled = findPlaceholders(config);
   if (unfilled.length) throw new Error(`Fill in config.json first: ${unfilled.join(', ')}`);
 
@@ -107,12 +111,13 @@ async function main() {
     exitCode = 1;
   }
 
+  if (bankOnly && summary.status === 'daily limit reached') summary.status = 'limit reached (more leads are still in the bank)';
   const text = report(summary);
   console.log(`\n${text}`);
   if (process.env.GITHUB_STEP_SUMMARY) {
-    await appendFile(process.env.GITHUB_STEP_SUMMARY, `## Nightly lead import\n\n\`\`\`\n${text}\n\`\`\`\n`);
+    await appendFile(process.env.GITHUB_STEP_SUMMARY, `## ${bankOnly ? 'Bank to GHL' : 'Nightly lead import'}\n\n\`\`\`\n${text}\n\`\`\`\n`);
   }
-  if (summary.status === 'lead bank empty') {
+  if (summary.status === 'lead bank empty' && !bankOnly) {
     console.error('::error::The Lead Bank is empty and scrapeNew is off. Run "Fill Lead Bank" to add more leads.');
     exitCode = exitCode || 2;
   }

@@ -42,6 +42,17 @@ The **Lead Bank** tab in the sheet holds scraped businesses that are waiting to 
 - **Texts per day:** the import takes up to `dailyLimit` leads a night. GHL's drip still decides how many first texts go out each day, so leads simply wait in the New Prospect stage.
 - `scrapeNew: false` in `config.json` turns off scraping inside the nightly import. Use it once the bank is the only source.
 
+#### Send the bank to GHL by hand (Bank to GHL)
+
+**Actions → Send Lead Bank to GHL → Run workflow** (or `npm run bank-to-ghl -- --limit 50`) sends leads from the bank into GoHighLevel without the nightly import. Each lead becomes a contact plus a card in SMS Pipeline › New Prospect, which starts the SMS workflow, so GHL's drip decides how many first texts go out per day.
+
+- **You type how many:** the **limit** box is the number of *new* contacts to send. Leads that are skipped (already in GHL, Do Not Contact, no longer pass the filters) don't count. A blank or non-numeric limit stops the run before anything happens.
+- **Ignores `dailyLimit`** and how many were already added today, so a test batch of 50 and then the rest can run on the same day. It carries on from the saved place in the bank (Bank State, B2), so no lead is sent twice.
+- **Never scrapes, never touches Apify, skips the paid backlog.** Same checks, filters, Master Leads rows and GHL steps as the nightly import.
+- **It does not need the nightly workflow enabled and does not enable it.** Keep `nightly.yml` disabled: while it is, the 4:30 AM dispatch from cron-job.org does nothing.
+- **Dry run is ticked by default:** it reads the sheet and says how many leads the bank holds. Untick it to send.
+- **Think about the queue first:** every lead sent waits in the New Prospect stage for the drip. Check the drip's daily cap and days of the week in GHL before sending thousands.
+
 ### Installers only (no mowing crews)
 
 RogoFX sells to hardscapers and landscape designers whose installs run $5k and up. A crew that mows lawns can't use those leads, so the job skips:

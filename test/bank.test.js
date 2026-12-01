@@ -4,6 +4,7 @@ import { test } from 'node:test';
 import { ApifyLimitError, runCostUsd } from '../src/apify.js';
 import { importBacklog } from '../src/bank-import.js';
 import { apifyScraper, assertPlacesAllowed, placesScraper, runBank } from '../src/bank-run.js';
+import { bankOnlyConfig } from '../src/bank-only.js';
 import { BANK_COLUMNS, bankRowToPlace, createBank, placeToBankRow } from '../src/bank.js';
 import { HttpError } from '../src/http.js';
 import { dateSerial } from '../src/mapping.js';
@@ -523,4 +524,65 @@ test('with scrapeNew on, the bank is used first and new counties are scraped for
   assert.equal(s.newContacts, 4);
   assert.deepEqual(scraped, ['Autauga County, Alabama, USA']);
   assert.deepEqual(ghl.created.slice(0, 2).map((c) => c.phone), ['+13340000000', '+13340000001'], 'bank leads go first');
+});
+
+// ---------- Bank to GHL (send the bank on demand, nothing scraped) ----------
+
+const bankBlock = { tab: 'Lead Bank', stateTab: 'Bank State', note: 'Auto import (lead bank)' };
+
+test('Bank to GHL needs a whole-number limit and a bank, and says so before anything is sent', () => {
+  const cfg = config({ bank: bankBlock });
+  for (const bad of [null, undefined, 0, -3, 2.5, NaN]) {
+    assert.throws(() => bankOnlyConfig(cfg, bad), /needs a limit/, `limit ${bad}`);
+  }
+  assert.throws(() => bankOnlyConfig(config({ bank: undefined }), 10), /no "bank" block/);
+});
+
+test('Bank to GHL turns scraping and the backlog off, lifts the daily cap, and leaves the real config alone', () => {
+  const cfg = config({ bank: bankBlock, backlog: { datasetId: 'd', stateStoreId: 's' }, dailyLimit: 300 });
+  const out = bankOnlyConfig(cfg, 50);
+  assert.equal(out.scrapeNew, false);
+  assert.equal(out.backlog, null);
+  assert.ok(out.dailyLimit > 1e9);
+  assert.deepEqual(out.ghl, cfg.ghl, 'same GHL pipeline, stage and fields as the nightly import');
+  assert.deepEqual(out.installersOnly, cfg.installersOnly, 'same filters');
+  assert.equal(cfg.dailyLimit, 300, 'input not changed');
+  assert.equal(cfg.scrapeNew, undefined);
+});
+
+test('Bank to GHL sends exactly the limit, even above dailyLimit, a second batch the same day carries on, and Apify is never needed', async () => {
+  const sheets = tracker({ coverage: [row('Alabama', 'Autauga', 'landscaping')] });
+  const bank = createBank({ sheets });
+  await bank.ensure();
+  await bank.add(places(334, 5), { source: 'places', state: 'Alabama', county: 'Autauga', keyword: 'landscaping' }, { today: '2026-11-30' });
+  const ghl = fakeGhl();
+  // dailyLimit 1 would stop a nightly run after one lead.
+  const cfg = bankOnlyConfig(config({ dailyLimit: 1, bank: bankBlock }), 4);
+  // index.js passes the same number as options.limit; that is the cap that applies.
+  const run = (c, limit) => runPipeline({ config: c, sheets, apify: null, ghl, bank, options: { limit }, now: nov30, log: quiet });
+
+  const first = await run(cfg, 4);
+  assert.equal(first.bankContacts, 4);
+  assert.equal(first.status, 'daily limit reached', 'the limit was reached');
+  assert.equal(await bank.getOffset(), 4);
+
+  const second = await run(bankOnlyConfig(config({ dailyLimit: 1, bank: bankBlock }), 10), 10);
+  assert.equal(second.bankContacts, 1, 'the last lead, on the same day, none repeated');
+  assert.equal(second.status, 'lead bank empty');
+  assert.equal(ghl.created.length, 5);
+  assert.equal(new Set(ghl.created.map((c) => c.phone)).size, 5);
+  assert.equal(sheets.tabs['Coverage Log'][1][6], 'Not run', 'no county is scraped');
+});
+
+test('Bank to GHL dry run reports the bank and sends nothing', async () => {
+  const sheets = tracker({ coverage: [row('Alabama', 'Autauga', 'landscaping')] });
+  const bank = createBank({ sheets });
+  await bank.ensure();
+  await bank.add(places(334, 5), { source: 'places', state: 'Alabama', county: 'Autauga', keyword: 'landscaping' }, { today: '2026-11-30' });
+  const ghl = fakeGhl();
+  const s = await runPipeline({ config: bankOnlyConfig(config({ bank: bankBlock }), 4), sheets, apify: null, ghl, bank, options: { dryRun: true, limit: 4 }, now: nov30, log: quiet });
+  assert.equal(s.status, 'dry run');
+  assert.equal(ghl.created.length, 0);
+  assert.equal(await bank.getOffset(), 0);
+  assert.match(s.notes.join(' '), /5 leads in the Lead Bank, up to 4/);
 });

@@ -1,0 +1,50 @@
+name: Send Lead Bank to GHL
+
+# Sends leads from the Lead Bank tab into GoHighLevel: a contact plus a card in
+# SMS Pipeline > New Prospect, which starts the SMS workflow. GHL's drip then decides how many
+# get their first text each day.
+# Manual only: nothing here runs on a schedule. It never scrapes and never touches Apify.
+# It does not need the nightly workflow to be enabled, and it does not enable it.
+on:
+  workflow_dispatch:
+    inputs:
+      limit:
+        description: "How many NEW contacts to send (a whole number). Leads that are skipped (already in GHL, Do Not Contact, ...) don't count. Start small, e.g. 50."
+        type: string
+        required: true
+        default: "50"
+      dry_run:
+        description: "Dry run: only read the sheet and show how many leads are in the bank. Sends nothing."
+        type: boolean
+        default: true
+
+# Never run at the same time as the nightly import or a bank fill.
+concurrency:
+  group: nightly-lead-import
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  send:
+    runs-on: ubuntu-latest
+    # About 3 GHL calls per lead; 1,000 leads is well under an hour. GitHub's maximum is 360.
+    timeout-minutes: 350
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 22
+      - name: Send the Lead Bank to GHL
+        run: node src/index.js --bank-only
+        env:
+          BANK_ONLY: "true"
+          DRY_RUN: ${{ inputs.dry_run }}
+          LIMIT: ${{ inputs.limit }}
+          SHEET_ID: ${{ secrets.SHEET_ID }}
+          GOOGLE_SERVICE_ACCOUNT_JSON: ${{ secrets.GOOGLE_SERVICE_ACCOUNT_JSON }}
+          GHL_TOKEN: ${{ secrets.GHL_TOKEN }}
+          GHL_LOCATION_ID: ${{ secrets.GHL_LOCATION_ID }}
+          # Optional, same as the nightly job: leave the secret unset if a GHL trigger already starts the SMS workflow.
+          GHL_WORKFLOW_ID: ${{ secrets.GHL_WORKFLOW_ID }}
