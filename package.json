@@ -13,6 +13,7 @@
     "funnel": "node src/funnel-run.js",
     "bank": "node src/bank-run.js",
     "bank-dry": "node src/bank-run.js --dry-run",
-    "backlog-to-bank": "node src/bank-import.js"
+    "backlog-to-bank": "node src/bank-import.js",
+    "bank-to-ghl": "node src/index.js --bank-only"
   }
 }
